@@ -78,11 +78,11 @@ def target_weights(state):
     if breadth >= 0.70 and majors_up:
         gross = 0.94
     elif breadth >= 0.55:
-        gross = 0.68
+        gross = 0.55
     elif breadth >= 0.40:
-        gross = 0.38
+        gross = 0.22
     else:
-        gross = 0.14  # probe sleeve: keeps trade count alive, small bleed
+        gross = 0.08  # probe sleeve: keeps trade count alive, small bleed
     # Drawdown governor.
     eq = state.equity / 1e6
     PEAK_EQ[0] = max(PEAK_EQ[0], eq)
@@ -93,7 +93,7 @@ def target_weights(state):
         elif dd > 0.05:
             gross *= 0.55
     ranked = sorted(syms, key=lambda s: (-scores[s], s))
-    picks = [s for s in ranked[:4] if scores[s] > -0.2] or ranked[:2]
+    picks = [s for s in ranked[:4] if scores[s] > 0.25] or ranked[:2]
     weights = {}
     raw = {s: max(scores[s] + 0.8, 0.15) for s in picks}
     total = sum(raw.values())
@@ -130,11 +130,13 @@ def on_batch(state, batch):
         return []
     equity = max(state.equity, 1)
     sells, buys = [], []
+    cash_left = state.cash
     for sym in sorted(set(list(targets) + list(state.positions))):
         holding = state.positions.get(sym)
         cur_val = state.value(sym, holding.qty) if holding else 0
         cur_w = cur_val / equity
         tgt_w = targets.get(sym, 0.0)
+        tgt_w = cur_w + (tgt_w - cur_w) * 0.55  # partial adjustment: halve turnover/fees
         if abs(tgt_w - cur_w) < 0.035:
             continue  # fee-aware no-trade band
         if tgt_w < cur_w and holding:
@@ -145,7 +147,7 @@ def on_batch(state, batch):
                               "max_slippage_bps": 90})
         elif tgt_w > cur_w:
             notional = int(equity * (tgt_w - cur_w))
-            notional = min(notional, state.cash)
+            notional = min(notional, cash_left)
             # Depth-aware: skip if modelled impact alone eats the edge.
             try:
                 if state.impact_bps(sym, notional) > 30:
@@ -153,6 +155,7 @@ def on_batch(state, batch):
             except Exception:
                 pass
             if notional >= 1_000_000:
+                cash_left -= notional
                 buys.append({"side": "buy", "symbol": sym,
                              "notional_quote_units": notional,
                              "max_slippage_bps": 90})
